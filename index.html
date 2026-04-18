@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Claude Neural Canvas</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0a0a0f;
+    overflow: hidden;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    color: #fff;
+  }
+
+  canvas { display: block; }
+
+  #ui {
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  #title {
+    font-size: clamp(2.5rem, 6vw, 5rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    background: linear-gradient(135deg, #c084fc 0%, #818cf8 40%, #38bdf8 70%, #f0abfc 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+    text-shadow: none;
+    animation: titlePulse 4s ease-in-out infinite;
+    opacity: 0;
+    transform: translateY(20px);
+    transition: opacity 1.5s ease, transform 1.5s ease;
+  }
+
+  #title.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  #subtitle {
+    font-size: clamp(0.8rem, 1.5vw, 1.1rem);
+    color: rgba(255,255,255,0.45);
+    letter-spacing: 0.35em;
+    text-transform: uppercase;
+    font-weight: 400;
+    opacity: 0;
+    transition: opacity 1.5s ease 0.5s;
+  }
+
+  #subtitle.visible { opacity: 1; }
+
+  #hint {
+    position: fixed;
+    bottom: 32px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 0.78rem;
+    color: rgba(255,255,255,0.25);
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    animation: fadeHint 3s ease-in-out 2s both;
+  }
+
+  #stats {
+    position: fixed;
+    top: 20px;
+    right: 24px;
+    font-size: 0.7rem;
+    color: rgba(255,255,255,0.2);
+    letter-spacing: 0.1em;
+    text-align: right;
+    line-height: 1.8;
+  }
+
+  #controls {
+    position: fixed;
+    bottom: 32px;
+    right: 24px;
+    display: flex;
+    gap: 10px;
+    pointer-events: all;
+  }
+
+  .btn {
+    background: rgba(129, 140, 248, 0.12);
+    border: 1px solid rgba(129, 140, 248, 0.3);
+    color: rgba(255,255,255,0.6);
+    padding: 7px 16px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: all 0.2s;
+    backdrop-filter: blur(8px);
+  }
+
+  .btn:hover {
+    background: rgba(129, 140, 248, 0.28);
+    border-color: rgba(129, 140, 248, 0.6);
+    color: #fff;
+    transform: translateY(-1px);
+  }
+
+  #mode-indicator {
+    position: fixed;
+    top: 20px;
+    left: 24px;
+    font-size: 0.7rem;
+    color: rgba(255,255,255,0.2);
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+  }
+
+  @keyframes titlePulse {
+    0%, 100% { filter: brightness(1); }
+    50% { filter: brightness(1.25); }
+  }
+
+  @keyframes fadeHint {
+    0% { opacity: 0; }
+    30% { opacity: 1; }
+    70% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="ui">
+  <div id="title">Claude Neural Canvas</div>
+  <div id="subtitle">Move your cursor &bull; Click to explode &bull; Drag to paint</div>
+</div>
+
+<div id="hint">↑ interact with the field above</div>
+
+<div id="stats">
+  <div id="stat-particles">— particles</div>
+  <div id="stat-connections">— connections</div>
+  <div id="stat-fps">— fps</div>
+</div>
+
+<div id="mode-indicator" id="mode-label">ATTRACTOR MODE</div>
+
+<div id="controls">
+  <button class="btn" id="btn-mode">Switch Mode</button>
+  <button class="btn" id="btn-burst">Burst</button>
+  <button class="btn" id="btn-reset">Reset</button>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+let W = window.innerWidth, H = window.innerHeight;
+canvas.width = W; canvas.height = H;
+
+window.addEventListener('resize', () => {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+});
+
+// Claude color palette
+const PALETTE = [
+  [192, 132, 252],  // purple
+  [129, 140, 248],  // indigo
+  [56,  189, 248],  // sky
+  [240, 171, 252],  // pink
+  [167, 139, 250],  // violet
+  [99,  102, 241],  // indigo-600
+];
+
+function randColor() { return PALETTE[Math.floor(Math.random() * PALETTE.length)]; }
+function lerpColor(a, b, t) {
+  return [
+    a[0] + (b[0]-a[0]) * t,
+    a[1] + (b[1]-a[1]) * t,
+    a[2] + (b[2]-a[2]) * t,
+  ];
+}
+
+// ─── Particle ────────────────────────────────────────────────────────────────
+
+class Particle {
+  constructor(x, y, burst = false) {
+    this.reset(x, y, burst);
+  }
+
+  reset(x, y, burst = false) {
+    this.x  = x  ?? Math.random() * W;
+    this.y  = y  ?? Math.random() * H;
+    const angle = Math.random() * Math.PI * 2;
+    const spd   = burst ? (2 + Math.random() * 6) : (0.2 + Math.random() * 0.6);
+    this.vx = Math.cos(angle) * spd;
+    this.vy = Math.sin(angle) * spd;
+    this.ax = 0; this.ay = 0;
+    this.radius = 1.2 + Math.random() * 2.2;
+    this.baseRadius = this.radius;
+    this.color  = randColor();
+    this.targetColor = randColor();
+    this.colorT = 0;
+    this.colorSpd = 0.002 + Math.random() * 0.004;
+    this.life   = 1;
+    this.decay  = burst ? (0.006 + Math.random() * 0.01) : 0;
+    this.glow   = 0.5 + Math.random() * 0.5;
+    this.trail  = [];
+    this.trailLen = Math.floor(4 + Math.random() * 8);
+    this.dead   = false;
+  }
+
+  update(mouse, mode) {
+    // Color lerp
+    this.colorT += this.colorSpd;
+    if (this.colorT >= 1) {
+      this.color = this.targetColor;
+      this.targetColor = randColor();
+      this.colorT = 0;
+    }
+
+    const col = lerpColor(this.color, this.targetColor, this.colorT);
+
+    // Mouse interaction
+    const dx = mouse.x - this.x;
+    const dy = mouse.y - this.y;
+    const distSq = dx*dx + dy*dy;
+    const dist   = Math.sqrt(distSq) || 1;
+    const influence = 180;
+
+    if (dist < influence) {
+      const force = (influence - dist) / influence;
+      const f = force * force * 2.5;
+      if (mode === 'attractor') {
+        this.ax += (dx / dist) * f * 0.18;
+        this.ay += (dy / dist) * f * 0.18;
+      } else if (mode === 'repulsor') {
+        this.ax -= (dx / dist) * f * 0.22;
+        this.ay -= (dy / dist) * f * 0.22;
+      } else if (mode === 'vortex') {
+        this.ax += (-dy / dist) * f * 0.2;
+        this.ay += ( dx / dist) * f * 0.2;
+      }
+      this.glow = Math.min(1, this.glow + force * 0.08);
+    } else {
+      this.glow = Math.max(0.3, this.glow - 0.015);
+    }
+
+    this.vx = (this.vx + this.ax) * 0.985;
+    this.vy = (this.vy + this.ay) * 0.985;
+    this.ax = 0; this.ay = 0;
+
+    // Subtle flow field
+    const nx = (this.x / W) * 4;
+    const ny = (this.y / H) * 4;
+    const flowAngle = (Math.sin(nx + Date.now() * 0.0003) + Math.cos(ny + Date.now() * 0.0002)) * Math.PI;
+    this.vx += Math.cos(flowAngle) * 0.012;
+    this.vy += Math.sin(flowAngle) * 0.012;
+
+    // Speed limit
+    const spd = Math.sqrt(this.vx*this.vx + this.vy*this.vy);
+    if (spd > 5) { this.vx *= 5/spd; this.vy *= 5/spd; }
+
+    // Trail
+    this.trail.push({ x: this.x, y: this.y });
+    if (this.trail.length > this.trailLen) this.trail.shift();
+
+    this.x += this.vx;
+    this.y += this.vy;
+
+    // Soft boundary
+    const margin = 80;
+    if (this.x < -margin) this.x = W + margin;
+    else if (this.x > W + margin) this.x = -margin;
+    if (this.y < -margin) this.y = H + margin;
+    else if (this.y > H + margin) this.y = -margin;
+
+    // Decay (for burst particles)
+    if (this.decay > 0) {
+      this.life -= this.decay;
+      if (this.life <= 0) this.dead = true;
+    }
+
+    return col;
+  }
+
+  draw(col) {
+    const a = this.life * this.glow;
+    const r = this.radius * (0.8 + this.glow * 0.4);
+
+    // Trail
+    if (this.trail.length > 1) {
+      for (let i = 1; i < this.trail.length; i++) {
+        const t = i / this.trail.length;
+        ctx.beginPath();
+        ctx.moveTo(this.trail[i-1].x, this.trail[i-1].y);
+        ctx.lineTo(this.trail[i].x, this.trail[i].y);
+        ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${t * a * 0.35})`;
+        ctx.lineWidth = r * t * 0.7;
+        ctx.stroke();
+      }
+    }
+
+    // Glow
+    const grad = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, r * 4);
+    grad.addColorStop(0,   `rgba(${col[0]},${col[1]},${col[2]},${a * 0.5})`);
+    grad.addColorStop(0.4, `rgba(${col[0]},${col[1]},${col[2]},${a * 0.15})`);
+    grad.addColorStop(1,   `rgba(${col[0]},${col[1]},${col[2]},0)`);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, r * 4, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Core
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${a})`;
+    ctx.fill();
+  }
+}
+
+// ─── State ────────────────────────────────────────────────────────────────────
+
+const PARTICLE_COUNT = 220;
+let particles = [];
+let mode = 'attractor';
+const modes = ['attractor', 'repulsor', 'vortex'];
+let modeIdx = 0;
+
+const mouse = { x: W / 2, y: H / 2, down: false, px: 0, py: 0 };
+
+let frameCount = 0;
+let fps = 60;
+let lastFpsTime = performance.now();
+let connectionCount = 0;
+
+function initParticles() {
+  particles = [];
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    particles.push(new Particle());
+  }
+}
+
+initParticles();
+
+// ─── Connection drawing ───────────────────────────────────────────────────────
+
+const MAX_DIST = 110;
+const MAX_DIST_SQ = MAX_DIST * MAX_DIST;
+
+function drawConnections() {
+  connectionCount = 0;
+  const len = particles.length;
+  for (let i = 0; i < len; i++) {
+    const pi = particles[i];
+    for (let j = i + 1; j < len; j++) {
+      const pj = particles[j];
+      const dx = pi.x - pj.x;
+      const dy = pi.y - pj.y;
+      const dSq = dx*dx + dy*dy;
+      if (dSq < MAX_DIST_SQ) {
+        const t = 1 - Math.sqrt(dSq) / MAX_DIST;
+        const ci = lerpColor(pi.color, pi.targetColor, pi.colorT);
+        const cj = lerpColor(pj.color, pj.targetColor, pj.colorT);
+        const cm = lerpColor(ci, cj, 0.5);
+        const alpha = t * t * 0.55 * Math.min(pi.life, pj.life);
+        ctx.beginPath();
+        ctx.moveTo(pi.x, pi.y);
+        ctx.lineTo(pj.x, pj.y);
+        ctx.strokeStyle = `rgba(${cm[0]},${cm[1]},${cm[2]},${alpha})`;
+        ctx.lineWidth = t * 1.4;
+        ctx.stroke();
+        connectionCount++;
+      }
+    }
+  }
+}
+
+// ─── Burst ────────────────────────────────────────────────────────────────────
+
+function burst(x, y, count = 40) {
+  for (let i = 0; i < count; i++) {
+    particles.push(new Particle(x, y, true));
+  }
+}
+
+// ─── Background ───────────────────────────────────────────────────────────────
+
+let bgGradAngle = 0;
+function drawBackground() {
+  bgGradAngle += 0.0004;
+  const cx = W / 2 + Math.sin(bgGradAngle)       * W * 0.2;
+  const cy = H / 2 + Math.cos(bgGradAngle * 1.3) * H * 0.2;
+
+  const bg = ctx.createRadialGradient(cx, cy, 0, W/2, H/2, Math.max(W, H) * 0.85);
+  bg.addColorStop(0,   '#0f0a1e');
+  bg.addColorStop(0.4, '#080814');
+  bg.addColorStop(1,   '#020208');
+
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Nebula blobs
+  const blobs = [
+    { x: W * 0.2, y: H * 0.3, r: W * 0.35, c: [130, 60, 200] },
+    { x: W * 0.8, y: H * 0.7, r: W * 0.3,  c: [40, 80, 200] },
+    { x: W * 0.5, y: H * 0.5, r: W * 0.2,  c: [180, 60, 180] },
+  ];
+
+  for (const b of blobs) {
+    const bx = b.x + Math.sin(bgGradAngle * 0.7 + b.r) * 60;
+    const by = b.y + Math.cos(bgGradAngle * 0.5 + b.r) * 40;
+    const ng = ctx.createRadialGradient(bx, by, 0, bx, by, b.r);
+    ng.addColorStop(0,   `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0.05)`);
+    ng.addColorStop(0.5, `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0.02)`);
+    ng.addColorStop(1,   `rgba(${b.c[0]},${b.c[1]},${b.c[2]},0)`);
+    ctx.fillStyle = ng;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+// ─── Loop ─────────────────────────────────────────────────────────────────────
+
+let lastColorsArr = [];
+
+function loop() {
+  requestAnimationFrame(loop);
+
+  drawBackground();
+  drawConnections();
+
+  // Remove dead burst particles, cap total
+  particles = particles.filter(p => !p.dead);
+  if (particles.length > 600) particles.splice(0, particles.length - 600);
+
+  const colors = [];
+  for (const p of particles) {
+    const col = p.update(mouse, mode);
+    colors.push(col);
+    p.draw(col);
+  }
+
+  // Mouse drag: spawn particles
+  if (mouse.down) {
+    const dx = mouse.x - mouse.px;
+    const dy = mouse.y - mouse.py;
+    const d  = Math.sqrt(dx*dx + dy*dy);
+    if (d > 8 && particles.length < 500) {
+      const np = new Particle(mouse.x + (Math.random()-0.5)*10, mouse.y + (Math.random()-0.5)*10);
+      np.vx = dx * 0.3;
+      np.vy = dy * 0.3;
+      particles.push(np);
+    }
+  }
+  mouse.px = mouse.x; mouse.py = mouse.y;
+
+  // FPS
+  frameCount++;
+  const now = performance.now();
+  if (now - lastFpsTime >= 500) {
+    fps = Math.round(frameCount / ((now - lastFpsTime) / 1000));
+    frameCount = 0;
+    lastFpsTime = now;
+    document.getElementById('stat-particles').textContent   = `${particles.length} particles`;
+    document.getElementById('stat-connections').textContent = `${connectionCount} connections`;
+    document.getElementById('stat-fps').textContent         = `${fps} fps`;
+  }
+}
+
+// ─── Events ───────────────────────────────────────────────────────────────────
+
+canvas.addEventListener('mousemove', e => {
+  mouse.x = e.clientX;
+  mouse.y = e.clientY;
+});
+
+canvas.addEventListener('mousedown', e => {
+  mouse.down = true;
+  mouse.px = e.clientX;
+  mouse.py = e.clientY;
+});
+
+canvas.addEventListener('mouseup',   () => mouse.down = false);
+canvas.addEventListener('mouseleave',() => mouse.down = false);
+
+canvas.addEventListener('click', e => {
+  burst(e.clientX, e.clientY);
+});
+
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  mouse.x = e.touches[0].clientX;
+  mouse.y = e.touches[0].clientY;
+}, { passive: false });
+
+canvas.addEventListener('touchstart', e => {
+  mouse.down = true;
+  mouse.x = e.touches[0].clientX;
+  mouse.y = e.touches[0].clientY;
+  burst(mouse.x, mouse.y, 20);
+});
+
+canvas.addEventListener('touchend', () => mouse.down = false);
+
+document.getElementById('btn-mode').addEventListener('click', () => {
+  modeIdx = (modeIdx + 1) % modes.length;
+  mode = modes[modeIdx];
+  const labels = { attractor: 'ATTRACTOR MODE', repulsor: 'REPULSOR MODE', vortex: 'VORTEX MODE' };
+  document.getElementById('mode-indicator').textContent = labels[mode];
+});
+
+document.getElementById('btn-burst').addEventListener('click', () => {
+  burst(W/2, H/2, 80);
+});
+
+document.getElementById('btn-reset').addEventListener('click', () => {
+  initParticles();
+});
+
+// ─── Reveal UI ────────────────────────────────────────────────────────────────
+
+setTimeout(() => {
+  document.getElementById('title').classList.add('visible');
+  document.getElementById('subtitle').classList.add('visible');
+}, 600);
+
+loop();
+</script>
+</body>
+</html>
